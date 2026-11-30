@@ -1,6 +1,7 @@
 import type { ModuleMeta } from './types'
 
 // 模块元数据由仓库生成时写入：字段、状态、动作、流转目标都在这里，页面不再各自写一遍。
+// review_package 使用专属视图 ReviewPackageView.vue，其余模块共享通用工作台。
 export const MODULES: ModuleMeta[] = [
   {
     key: "station",
@@ -221,6 +222,17 @@ export const MODULES: ModuleMeta[] = [
     actions: ["确认复盘", "落实措施", "关闭循环"],
     actionTargets: {"确认复盘": "已确认", "落实措施": "待确认", "关闭循环": "措施已落实"},
     metrics: ["复盘记录总数", "待确认复盘", "已确认复盘"],
+  },
+  {
+    key: "review_package",
+    name: "观测复核导出包",
+    entity: "复核导出包",
+    desc: "档案员按站点、封存批次和具体观测申请取包，值班员在气象观测凭包内记录与读数校验办理原封存复核。",
+    fields: ["包编号", "站点代码", "封存批次", "观测记录编号", "封装版本", "申请人员", "申请时间", "包状态", "复核人", "待办事项", "备注说明"],
+    statuses: ["制备中", "封装冲突", "待下载", "已下载", "待复核", "已结清"],
+    actions: [],
+    actionTargets: {},
+    metrics: ["导出包总数", "制备/冲突包", "已结清包"],
   },
 ]
 

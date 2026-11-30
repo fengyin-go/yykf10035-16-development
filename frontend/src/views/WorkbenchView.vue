@@ -50,16 +50,30 @@
           <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
-            <button
-              v-for="action in meta.actions"
-              :key="action"
-              class="link"
-              type="button"
-              :data-testid="`action-${row.id}-${action}`"
-              @click="runAction(action, row)"
-            >
-              {{ action }}
-            </button>
+            <template v-if="meta.key === 'observation' && row.status === '已封存'">
+              <button
+                class="link"
+                type="button"
+                :data-testid="`action-${row.id}-勘误读数`"
+                @click="openCorrect(row)"
+              >
+                勘误读数
+              </button>
+              <RouterLink class="link" to="/review_package">办理原封存复核</RouterLink>
+            </template>
+            <template v-else>
+              <button
+                v-for="action in meta.actions"
+                :key="action"
+                class="link"
+                type="button"
+                :data-testid="`action-${row.id}-${action}`"
+                @click="runAction(action, row)"
+              >
+                {{ action }}
+              </button>
+              <span v-if="!meta.actions.length" class="muted-text">请使用模块专属流程</span>
+            </template>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -86,6 +100,36 @@
       </form>
     </div>
 
+    <div v-if="showCorrect" class="modal-backdrop" data-testid="correct-modal">
+      <form class="modal" @submit.prevent="submitCorrect">
+        <h3>封存观测勘误 · {{ correctTarget?.记录编号 || correctTarget?.id }}</h3>
+        <p class="page-desc">
+          勘误只追加读数版本，原读数保留在版本历史中，封存状态不变；制备中的复核导出包将在封装时检出冲突。
+        </p>
+        <label class="create-field">
+          <span>勘误字段</span>
+          <select v-model="correctForm.field_name" data-testid="correct-field" required>
+            <option v-for="field in readingFields" :key="field" :value="field">{{ field }}（原值 {{ correctTarget?.[field] }}）</option>
+          </select>
+        </label>
+        <label class="create-field">
+          <span>更正读数</span>
+          <input v-model="correctForm.new_value" data-testid="correct-value" required />
+        </label>
+        <label class="create-field">
+          <span>勘误原因</span>
+          <input v-model="correctForm.reason" data-testid="correct-reason" required placeholder="如：人工复核更正" />
+        </label>
+        <p v-if="errorMessage" class="error-text">{{ errorMessage }}</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showCorrect = false">取消</button>
+          <button class="btn primary" data-testid="submit-correct" type="submit" :disabled="creating">
+            {{ creating ? '提交中…' : '确认勘误' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -97,6 +141,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import {
+  correctObservationReading,
   createEntry,
   downloadEntries,
   listEntries,
@@ -115,6 +160,10 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const showCorrect = ref(false)
+const correctTarget = ref<EntryRow | null>(null)
+const correctForm = ref({ field_name: '能见度', new_value: '', reason: '' })
+const readingFields = ['气温', '气压', '能见度', '风速风向', '云底高度']
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -173,6 +222,34 @@ async function runAction(action: string, row: EntryRow) {
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+function openCorrect(row: EntryRow) {
+  correctTarget.value = row
+  correctForm.value = { field_name: '能见度', new_value: '', reason: '' }
+  errorMessage.value = ''
+  showCorrect.value = true
+}
+
+async function submitCorrect() {
+  if (!correctTarget.value) return
+  creating.value = true
+  errorMessage.value = ''
+  try {
+    const result = await correctObservationReading(Number(correctTarget.value.id), {
+      field_name: correctForm.value.field_name,
+      new_value: correctForm.value.new_value,
+      reason: correctForm.value.reason,
+      operator: '值班员',
+    })
+    if (!result.ok) throw new Error(result.message)
+    showCorrect.value = false
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '勘误失败'
+  } finally {
+    creating.value = false
   }
 }
 

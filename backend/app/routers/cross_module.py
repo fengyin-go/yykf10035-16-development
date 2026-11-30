@@ -1,8 +1,18 @@
 """跨模块业务操作接口：串联多个领域服务的组合业务操作。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+import csv
+import io
 
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+
+from app.schemas import (
+    CorrectReadingPayload,
+    OpenReviewPayload,
+    PackageApplyPayload,
+    SubmitReviewPayload,
+)
 from app.services import SERVICES
 
 router = APIRouter(prefix="/api/cross", tags=["跨模块操作"])
@@ -301,3 +311,125 @@ def get_active_notifications() -> dict:
     notif_svc = SERVICES["notification"]
     results = notif_svc.get_active_alerts()
     return {"ok": True, "count": len(results), "data": results}
+
+
+# ---------------------------------------------------------------------------
+# 观测复核导出包链路：archive（档案员）↔ review_package（导出包）↔ observation（值班员）
+# ---------------------------------------------------------------------------
+
+
+@router.post("/review-package/apply")
+def apply_review_package(payload: PackageApplyPayload) -> dict:
+    """档案员按站点、封存批次和具体观测申请制备复核导出包。"""
+    svc = SERVICES["review_package"]
+    package, message = svc.apply_package(
+        payload.station_code, payload.seal_batch, payload.observation_ids, payload.applicant)
+    if package is None:
+        raise HTTPException(status_code=400, detail=message)
+    return {"ok": True, "message": message, "data": package}
+
+
+@router.post("/review-package/{package_id}/finalize")
+def finalize_review_package(package_id: int) -> dict:
+    """封装导出包：制备期间发生勘误则判冲突并作废，否则锁定完整一版快照。"""
+    svc = SERVICES["review_package"]
+    package, message = svc.finalize_package(package_id)
+    if package is None:
+        raise HTTPException(status_code=404, detail=message)
+    return {"ok": package["包状态"] != "封装冲突", "message": message, "data": package}
+
+
+@router.post("/review-package/{package_id}/download")
+def download_review_package(package_id: int) -> dict:
+    """验包通过后下载材料，并在情报归档登记待复核凭据。"""
+    svc = SERVICES["review_package"]
+    package, message = svc.verify_and_download(package_id)
+    if package is None:
+        raise HTTPException(status_code=400, detail=message)
+    return {"ok": True, "message": message, "data": package}
+
+
+@router.get("/review-package/{package_id}/export")
+def export_review_package(package_id: int) -> StreamingResponse:
+    """导出已验包包内材料为 CSV：只含该站点、该批次、所选观测的快照与读数校验。"""
+    svc = SERVICES["review_package"]
+    package = svc.get_package_detail(package_id)
+    if package is None:
+        raise HTTPException(status_code=404, detail=f"导出包 {package_id} 不存在")
+    if not package.get("快照"):
+        raise HTTPException(status_code=400, detail="导出包尚未封装，无可下载材料")
+    output = io.StringIO()
+    output.write("﻿")
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(["记录编号", "观测站点", "封存批次", "观测时间", "读数版本",
+                     "气温", "气压", "能见度", "风速风向", "云底高度", "读数校验码"])
+    checksum_map = {
+        item["记录编号"]: item["读数校验码"]
+        for item in package["校验信息"]["记录校验"]
+    }
+    for snap in package["快照"]:
+        reading = snap["读数"]
+        writer.writerow([
+            snap["记录编号"], snap["观测站点"], snap["封存批次"], snap["观测时间"],
+            snap["读数版本"], reading.get("气温", ""), reading.get("气压", ""),
+            reading.get("能见度", ""), reading.get("风速风向", ""), reading.get("云底高度", ""),
+            checksum_map.get(snap["记录编号"], ""),
+        ])
+    filename = f"{package['包编号']}.csv"
+    return StreamingResponse(
+        iter([output.getvalue()]), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/observation/{entry_id}/correct-reading")
+def correct_observation_reading(entry_id: int, payload: CorrectReadingPayload) -> dict:
+    """对已封存观测办理勘误：原读数进入版本历史，封存状态保持不变。"""
+    obs_svc = SERVICES["observation"]
+    entry, message = obs_svc.correct_reading(
+        entry_id, payload.field_name, payload.new_value, payload.reason, payload.operator)
+    if entry is None:
+        raise HTTPException(status_code=400, detail=message)
+    return {"ok": True, "message": message, "data": entry}
+
+
+@router.post("/review-package/{package_id}/open-review")
+def open_review(package_id: int, payload: OpenReviewPayload) -> dict:
+    """气象观测从复核导出包办理原封存复核：验包、核站点、登记读数版本/复核人/待办。"""
+    svc = SERVICES["review_package"]
+    package, message = svc.open_review(
+        package_id, payload.station_code, payload.reviewer, payload.todo)
+    if package is None:
+        raise HTTPException(status_code=400, detail=message)
+    return {"ok": True, "message": message, "data": package}
+
+
+@router.post("/review-package/{package_id}/submit-review")
+def submit_review(package_id: int, payload: SubmitReviewPayload) -> dict:
+    """复查完成提交复核结果：气象观测与情报归档同步审核回执，凭据结清。"""
+    svc = SERVICES["review_package"]
+    package, message = svc.submit_review(
+        package_id, payload.result, payload.reviewer, payload.conclusion)
+    if package is None:
+        raise HTTPException(status_code=400, detail=message)
+    return {"ok": True, "message": message, "data": package}
+
+
+@router.get("/review-package/{package_id}/verify")
+def verify_review_package(package_id: int) -> dict:
+    """按编号查证已下载材料：重算校验码，勘误后仍可核对包内原始读数。"""
+    svc = SERVICES["review_package"]
+    package = svc.get_package_detail(package_id)
+    if package is None:
+        raise HTTPException(status_code=404, detail=f"导出包 {package_id} 不存在")
+    ok, message = svc.verify_checksum(package)
+    return {"ok": ok, "message": message, "data": package}
+
+
+@router.get("/archive/review-credentials")
+def list_review_credentials(station_code: str | None = None) -> dict:
+    """情报归档视角查看各导出包的待复核凭据与结清状态。"""
+    svc = SERVICES["review_package"]
+    credentials = svc.list_credentials(station_code)
+    return {"ok": True, "total": len(credentials),
+            "pending": svc.pending_credential_count(), "data": credentials}

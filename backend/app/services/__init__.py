@@ -22,6 +22,7 @@ from app.services.training import TrainingService
 from app.services.regulation import RegulationService
 from app.services.integration import IntegrationService
 from app.services.review_cycle import ReviewCycleService
+from app.services.review_package import ReviewPackageService
 
 SERVICES: dict[str, BaseModuleService] = {
     "station": StationService(),
@@ -44,6 +45,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "regulation": RegulationService(),
     "integration": IntegrationService(),
     "review_cycle": ReviewCycleService(),
+    "review_package": ReviewPackageService(),
 }
 
 

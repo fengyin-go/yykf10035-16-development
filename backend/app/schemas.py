@@ -29,3 +29,29 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+
+
+class PackageApplyPayload(BaseModel):
+    station_code: str
+    seal_batch: str
+    observation_ids: list[int] = Field(default_factory=list)
+    applicant: str = "档案员"
+
+
+class CorrectReadingPayload(BaseModel):
+    field_name: str
+    new_value: str
+    reason: str = ""
+    operator: str = "值班员"
+
+
+class OpenReviewPayload(BaseModel):
+    station_code: str
+    reviewer: str
+    todo: str = ""
+
+
+class SubmitReviewPayload(BaseModel):
+    result: str
+    reviewer: str | None = None
+    conclusion: str = ""
